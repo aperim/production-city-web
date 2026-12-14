@@ -610,13 +610,48 @@ validate_claude_wrapper() {
 ###############################################################################
 # 14. Ed25519 signing key (for audit logs)
 ###############################################################################
+# SHA-256 of the DER public key of every audit-signing key known to have been
+# committed to git (public-key hashes only; never put private material here).
+# e5f0a580… = key committed in a097a2a2, removed in 43289b8c (issue #16).
+COMPROMISED_SIGNING_PUBKEY_SHA256=(
+    "e5f0a58054a6116103992fadf78b7bd50a3fedaa0a62907e423650f8cc367db8"
+)
+
+# Returns 0 when the key must not be used: its public key is on the denylist,
+# or the exact file content exists as a blob in this repo's object store.
+signing_key_is_compromised() {
+    local key_file="$1" pub_hash blob known
+    if command -v openssl &>/dev/null; then
+        pub_hash="$(openssl pkey -in "$key_file" -pubout -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
+        for known in "${COMPROMISED_SIGNING_PUBKEY_SHA256[@]}"; do
+            [ "$pub_hash" = "$known" ] && return 0
+        done
+    fi
+    if git -C "$WORKSPACE_DIR" rev-parse --git-dir &>/dev/null; then
+        blob="$(git -C "$WORKSPACE_DIR" hash-object "$key_file" 2>/dev/null)"
+        # cat-file -e: no pipeline, so pipefail/SIGPIPE cannot turn a hit into a miss.
+        if [ -n "$blob" ] && git -C "$WORKSPACE_DIR" cat-file -e "${blob}^{blob}" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 generate_keys() {
     local key_dir="${WORKSPACE_DIR}"
     local key_file="${key_dir}/signing_key.pem"
 
     if [ -f "$key_file" ]; then
-        echo "Signing key already exists — skipping"
-        return 0
+        if signing_key_is_compromised "$key_file"; then
+            local quarantine="${key_file}.compromised-$(date +%Y%m%d%H%M%S)"
+            mv "$key_file" "$quarantine"
+            [ -f "${key_dir}/signing_key.pub" ] && mv "${key_dir}/signing_key.pub" "${quarantine%.pem*}.pub.compromised"
+            chmod 600 "$quarantine"
+            echo "Signing key was committed to git history (issue #16) — quarantined, generating a new one"
+        else
+            echo "Signing key already exists — skipping"
+            return 0
+        fi
     fi
 
     if ! command -v openssl &>/dev/null; then
