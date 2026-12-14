@@ -618,7 +618,7 @@ COMPROMISED_SIGNING_PUBKEY_SHA256=(
 )
 
 # Returns 0 when the key must not be used: its public key is on the denylist,
-# or the exact file content exists as a blob anywhere in this repo's history.
+# or the exact file content exists as a blob in this repo's object store.
 signing_key_is_compromised() {
     local key_file="$1" pub_hash blob known
     if command -v openssl &>/dev/null; then
@@ -629,7 +629,8 @@ signing_key_is_compromised() {
     fi
     if git -C "$WORKSPACE_DIR" rev-parse --git-dir &>/dev/null; then
         blob="$(git -C "$WORKSPACE_DIR" hash-object "$key_file" 2>/dev/null)"
-        if [ -n "$blob" ] && git -C "$WORKSPACE_DIR" rev-list --all --objects 2>/dev/null | cut -d' ' -f1 | grep -qx "$blob"; then
+        # cat-file -e: no pipeline, so pipefail/SIGPIPE cannot turn a hit into a miss.
+        if [ -n "$blob" ] && git -C "$WORKSPACE_DIR" cat-file -e "${blob}^{blob}" 2>/dev/null; then
             return 0
         fi
     fi
